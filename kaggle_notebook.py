@@ -127,3 +127,79 @@ train_split, val_split = train_test_split(
 train_split = train_split.copy()
 val_split   = val_split.copy()
 print(f"Train split: {len(train_split)} | Val split: {len(val_split)}")
+print("MODEL 1: From-Scratch MLP Classifier")
+def make_combined_text(row):
+    """Combining prompt + all option texts for richer TF-IDF representation."""
+    return str(row["prompt"]) + " " + " ".join(f"{l}: {row[l]}" for l in LABELS)
+train_split["combo"] = train_split.apply(make_combined_text, axis=1)
+val_split["combo"]   = val_split.apply(make_combined_text, axis=1)
+tfidf = TfidfVectorizer(max_features=8000, stop_words="english",
+                        ngram_range=(1, 2), sublinear_tf=True)
+X_tr = tfidf.fit_transform(train_split["combo"]).toarray()
+X_va = tfidf.transform(val_split["combo"]).toarray()
+le = LabelEncoder(); le.fit(LABELS)
+y_tr = le.transform(train_split["answer"].values)
+y_va = le.transform(val_split["answer"].values)
+print(f"TF-IDF feature dim: {X_tr.shape[1]}")
+class MCQSolverMLP(nn.Module):
+    """
+    From-scratch MLP for MCQ classification.
+    Architecture: Input -->  512 --> 256 --> 128 --> 5
+    Uses BatchNorm + Dropout for regularization.
+    """
+    def __init__(self, in_dim, n_classes=5, drop=0.3):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(in_dim, 512), nn.BatchNorm1d(512), nn.ReLU(), nn.Dropout(drop),
+            nn.Linear(512, 256),    nn.BatchNorm1d(256), nn.ReLU(), nn.Dropout(drop),
+            nn.Linear(256, 128),    nn.ReLU(),           nn.Dropout(0.2),
+            nn.Linear(128, n_classes),
+        )
+    def forward(self, x):
+        return self.net(x)
+X_tr_t = torch.FloatTensor(X_tr).to(device)
+y_tr_t = torch.LongTensor(y_tr).to(device)
+X_va_t = torch.FloatTensor(X_va).to(device)
+loader = DataLoader(TensorDataset(X_tr_t, y_tr_t), batch_size=64, shuffle=True)
+model1 = MCQSolverMLP(X_tr.shape[1]).to(device)
+opt1   = optim.Adam(model1.parameters(), lr=1e-3, weight_decay=1e-4)
+sched1 = optim.lr_scheduler.StepLR(opt1, step_size=15, gamma=0.5)
+crit   = nn.CrossEntropyLoss()
+wandb.init(entity=WANDB_ENTITY, project=WANDB_PROJECT, name="model1-mlp-scratch",
+           reinit=True, config={"model": "MLP", "type": "from_scratch",
+           "features": "tfidf-8000", "hidden_layers": "512-256-128",
+           "epochs": 50, "lr": 1e-3, "batch_size": 64, "dropout": 0.3})
+EPOCHS = 50
+losses_, accs_ = [], []
+for ep in range(EPOCHS):
+    model1.train(); ep_loss = 0
+    for bx, by in loader:
+        opt1.zero_grad()
+        loss = crit(model1(bx), by)
+        loss.backward(); opt1.step()
+        ep_loss += loss.item()
+    sched1.step()
+    avg_loss = ep_loss / len(loader); losses_.append(avg_loss)
+    model1.eval()
+    with torch.no_grad():
+        va_pred = model1(X_va_t).argmax(1).cpu().numpy()
+        va_acc = accuracy_score(y_va, va_pred); accs_.append(va_acc)
+    wandb.log({"epoch": ep + 1, "train_loss": avg_loss, "val_accuracy": va_acc})
+    if (ep + 1) % 10 == 0:
+        print(f"  Epoch {ep+1:3d} | Loss: {avg_loss:.4f} | Val Acc: {va_acc:.4f}")
+model1.eval()
+with torch.no_grad():
+    probs1 = torch.softmax(model1(X_va_t), dim=1).cpu().numpy()
+m1_preds = [" ".join(IDX2LABEL[i] for i in np.argsort(p)[::-1][:3]) for p in probs1]
+m1_map = map_at_3(val_split["answer"].values, m1_preds)
+m1_acc = top1_accuracy(val_split["answer"].values, m1_preds)
+m1_f1  = macro_f1(val_split["answer"].values, m1_preds)
+print(f"\n  Model 1 — MAP@3: {m1_map:.4f} | Acc: {m1_acc:.4f} | F1: {m1_f1:.4f}")
+wandb.log({"final_map3": m1_map, "final_accuracy": m1_acc, "final_f1": m1_f1})
+wandb.finish()
+fig, (a1, a2) = plt.subplots(1, 2, figsize=(14, 5))
+a1.plot(losses_, color="steelblue", lw=2)
+a1.set_title("Model 1: Training Loss", fontweight="bold"); a1.set_xlabel("Epoch"); a1.set_ylabel("Loss")
+a2.plot(accs_, color="coral", lw=2)
+a2.set_title("Model 1: Validation Accuracy", fontweight="bold"); a2.set_xlabel("Epoch"); a2.set_ylabel("Accuracy")
+plt.tight_layout(); plt.savefig("model1_curves.png", dpi=150); plt.show()
