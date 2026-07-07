@@ -203,3 +203,49 @@ a1.set_title("Model 1: Training Loss", fontweight="bold"); a1.set_xlabel("Epoch"
 a2.plot(accs_, color="coral", lw=2)
 a2.set_title("Model 1: Validation Accuracy", fontweight="bold"); a2.set_xlabel("Epoch"); a2.set_ylabel("Accuracy")
 plt.tight_layout(); plt.savefig("model1_curves.png", dpi=150); plt.show()
+print("MODEL 2: Pretrained DeBERTa-v3 Zero-Shot NLI")
+from transformers import pipeline as hf_pipeline
+nli_pipe = hf_pipeline(
+    "zero-shot-classification",
+    model="cross-encoder/nli-deberta-v3-base",
+    device=0 if torch.cuda.is_available() else -1,
+    batch_size=4,
+)
+print(" DeBERTa model loaded")
+def deberta_predict(row):
+    """Use DeBERTa NLI to rank answer options by entailment score."""
+    prompt  = str(row["prompt"])[:512]
+    options = [str(row[l])[:256] for l in LABELS]
+    try:
+        result = nli_pipe(prompt, candidate_labels=options, multi_label=False)
+        ranked_labels = []
+        for ranked_text in result["labels"]:
+            for idx, opt in enumerate(options):
+                lbl = LABELS[idx]
+                if opt == ranked_text and lbl not in ranked_labels:
+                    ranked_labels.append(lbl)
+                    break
+        for l in LABELS:
+            if l not in ranked_labels:
+                ranked_labels.append(l)
+        return " ".join(ranked_labels[:3])
+    except Exception as e:
+        return "B C A"
+wandb.init(entity=WANDB_ENTITY, project=WANDB_PROJECT, name="model2-deberta-pretrained",
+           reinit=True, config={"model": "DeBERTa-v3-base-NLI", "type": "pretrained",
+           "task": "zero-shot-classification", "eval_samples": len(val_split)})
+print(f"Running DeBERTa on {len(val_split)} validation samples...")
+m2_preds = []
+t0 = time.time()
+for i, (_, row) in enumerate(val_split.iterrows()):
+    m2_preds.append(deberta_predict(row))
+    if (i + 1) % 50 == 0:
+        elapsed = time.time() - t0
+        eta = elapsed / (i + 1) * (len(val_split) - i - 1)
+        print(f"  {i+1}/{len(val_split)} ({elapsed:.0f}s elapsed, ~{eta:.0f}s remaining)")
+m2_map = map_at_3(val_split["answer"].values, m2_preds)
+m2_acc = top1_accuracy(val_split["answer"].values, m2_preds)
+m2_f1  = macro_f1(val_split["answer"].values, m2_preds)
+print(f"\n Model 2 — MAP@3: {m2_map:.4f} | Acc: {m2_acc:.4f} | F1: {m2_f1:.4f}")
+wandb.log({"final_map3": m2_map, "final_accuracy": m2_acc, "final_f1": m2_f1})
+wandb.finish()
