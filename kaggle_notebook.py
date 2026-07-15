@@ -249,3 +249,67 @@ m2_f1  = macro_f1(val_split["answer"].values, m2_preds)
 print(f"\n Model 2 — MAP@3: {m2_map:.4f} | Acc: {m2_acc:.4f} | F1: {m2_f1:.4f}")
 wandb.log({"final_map3": m2_map, "final_accuracy": m2_acc, "final_f1": m2_f1})
 wandb.finish()
+print("MODEL 3: Sentence-BERT + Knowledge Base Matching")
+from sentence_transformers import SentenceTransformer
+sbert = SentenceTransformer("all-MiniLM-L6-v2", device=str(device))
+print("Sentence-BERT loaded")
+unique_cores   = list(knowledge_base.keys())
+core_embeddings = sbert.encode(unique_cores, show_progress_bar=True, batch_size=64)
+core_answers   = [knowledge_base[c]["answer"] for c in unique_cores]
+FREQ_ORDER = ["B", "C", "A", "D", "E"]
+def sbert_kb_predict(row):
+    """
+    Model 3 strategy:
+      1. look up core question in knowledge base, then match the
+         correct answer TEXT against this row's options (handles shuffled options)
+      2.SBERT cosine similarity to find closest training question
+    """
+    core = row["core"]
+    if core in knowledge_base:
+        kb_entry = knowledge_base[core]
+        correct_text = kb_entry["options"][kb_entry["answer"]]
+        for label in LABELS:
+            if str(row[label]).strip().lower() == correct_text.strip().lower():
+                rest = [l for l in LABELS if l != label]
+                return f"{label} {rest[0]} {rest[1]}"
+        best_label, best_score = None, 0
+        for label in LABELS:
+            score = SequenceMatcher(None, str(row[label]).strip().lower(),
+                                   correct_text.strip().lower()).ratio()
+            if score > best_score:
+                best_score = score
+                best_label = label
+        if best_score > 0.8 and best_label:
+            rest = [l for l in LABELS if l != best_label]
+            return f"{best_label} {rest[0]} {rest[1]}"
+    q_emb = sbert.encode([core])
+    sims  = cosine_similarity(q_emb, core_embeddings)[0]
+    top_idx = np.argmax(sims)
+    if sims[top_idx] > 0.65:
+        kb_entry = knowledge_base[unique_cores[top_idx]]
+        correct_text = kb_entry["options"][kb_entry["answer"]]
+        for label in LABELS:
+            if str(row[label]).strip().lower() == correct_text.strip().lower():
+                rest = [l for l in LABELS if l != label]
+                return f"{label} {rest[0]} {rest[1]}"
+        best_label, best_score = None, 0
+        for label in LABELS:
+            score = SequenceMatcher(None, str(row[label]).strip().lower(),
+                                   correct_text.strip().lower()).ratio()
+            if score > best_score:
+                best_score = score
+                best_label = label
+        if best_score > 0.8 and best_label:
+            rest = [l for l in LABELS if l != best_label]
+            return f"{best_label} {rest[0]} {rest[1]}"
+    return f"{FREQ_ORDER[0]} {FREQ_ORDER[1]} {FREQ_ORDER[2]}"
+wandb.init(entity=WANDB_ENTITY, project=WANDB_PROJECT, name="model3-sbert-kb",
+           reinit=True, config={"model": "all-MiniLM-L6-v2 + KB", "type": "additional",
+           "kb_entries": len(knowledge_base), "sim_threshold": 0.65})
+m3_preds = [sbert_kb_predict(row) for _, row in val_split.iterrows()]
+m3_map = map_at_3(val_split["answer"].values, m3_preds)
+m3_acc = top1_accuracy(val_split["answer"].values, m3_preds)
+m3_f1  = macro_f1(val_split["answer"].values, m3_preds)
+print(f"\nModel 3 — MAP@3: {m3_map:.4f} | Acc: {m3_acc:.4f} | F1: {m3_f1:.4f}")
+wandb.log({"final_map3": m3_map, "final_accuracy": m3_acc, "final_f1": m3_f1})
+wandb.finish()
