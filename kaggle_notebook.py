@@ -313,3 +313,69 @@ m3_f1  = macro_f1(val_split["answer"].values, m3_preds)
 print(f"\nModel 3 — MAP@3: {m3_map:.4f} | Acc: {m3_acc:.4f} | F1: {m3_f1:.4f}")
 wandb.log({"final_map3": m3_map, "final_accuracy": m3_acc, "final_f1": m3_f1})
 wandb.finish()
+results = pd.DataFrame({
+    "Model": ["MLP (Scratch)", "DeBERTa (Pretrained)", "SBERT + KB (Additional)"],
+    "MAP@3": [m1_map, m2_map, m3_map],
+    "Accuracy": [m1_acc, m2_acc, m3_acc],
+    "F1 (Macro)": [m1_f1, m2_f1, m3_f1],
+})
+print("MODEL COMPARISON")
+print(results.to_string(index=False))
+best_model = results.loc[results["MAP@3"].idxmax(), "Model"]
+print(f"\n Best model: {best_model}")
+wandb.init(entity=WANDB_ENTITY, project=WANDB_PROJECT, name="comparison-summary", reinit=True)
+tbl = wandb.Table(columns=["Model", "MAP@3", "Accuracy", "F1"])
+for _, r in results.iterrows():
+    tbl.add_data(r["Model"], r["MAP@3"], r["Accuracy"], r["F1 (Macro)"])
+wandb.log({"model_comparison": tbl})
+wandb.finish()
+fig, axes = plt.subplots(1, 3, figsize=(18, 5))
+metrics = ["MAP@3", "Accuracy", "F1 (Macro)"]
+bar_colors = [PALETTE[0], PALETTE[2], PALETTE[4]]
+for ax, metric, clr in zip(axes, metrics, bar_colors):
+    bars = ax.bar(results["Model"], results[metric], color=clr, edgecolor="black", alpha=0.85)
+    ax.set_title(metric, fontsize=14, fontweight="bold")
+    ax.set_ylim(0, 1.1)
+    for bar, val in zip(bars, results[metric]):
+        ax.text(bar.get_x() + bar.get_width()/2, val + 0.02, f"{val:.4f}", ha="center", fontsize=10)
+    ax.tick_params(axis="x", rotation=15)
+plt.tight_layout(); plt.savefig("model_comparison.png", dpi=150, bbox_inches="tight"); plt.show()
+top1_m3 = [p.split()[0] for p in m3_preds]
+cm = confusion_matrix(val_split["answer"].values, top1_m3, labels=LABELS)
+fig, ax = plt.subplots(figsize=(8, 6))
+sns.heatmap(cm, annot=True, fmt="d", cmap="Blues", xticklabels=LABELS, yticklabels=LABELS,
+            linewidths=0.5, linecolor="gray", ax=ax)
+ax.set_title("Model 3 (Best) — Confusion Matrix", fontsize=14, fontweight="bold")
+ax.set_xlabel("Predicted"); ax.set_ylabel("Actual")
+plt.tight_layout(); plt.savefig("confusion_matrix.png", dpi=150); plt.show()
+print("Running DeBERTa on 500 test questions for rank-2/rank-3...")
+deberta_test_preds = []
+t0 = time.time()
+for i, (_, row) in enumerate(test_df.iterrows()):
+    pred = deberta_predict(row)
+    deberta_test_preds.append(pred.split())
+    if (i + 1) % 100 == 0:
+        print(f"  {i+1}/{len(test_df)} ({time.time()-t0:.0f}s)")
+print(f"DeBERTa complete in {time.time()-t0:.0f}s")
+final_preds = []
+for i, (_, row) in enumerate(test_df.iterrows()):
+    kb_sbert_pred = sbert_kb_predict(row).split()
+    rank1 = kb_sbert_pred[0]
+    deb_ranking = deberta_test_preds[i]
+    deb_others = [l for l in deb_ranking if l != rank1]
+    all_others = deb_others + [l for l in LABELS if l != rank1 and l not in deb_others]
+    rank2 = all_others[0]
+    rank3 = all_others[1]
+    final_preds.append(f"{rank1} {rank2} {rank3}")
+print(f"Predictions generated: {len(final_preds)}")
+print(f"Rank-1 distribution: {Counter(p.split()[0] for p in final_preds)}")
+submission = pd.DataFrame({"ID": test_df["id"], "Prediction": final_preds})
+submission.to_csv("submission.csv", index=False)
+assert len(submission) == 500, "Must have 500 rows"
+assert submission["Prediction"].isna().sum() == 0, "No nulls allowed"
+assert all(len(p.split()) == 3 for p in submission["Prediction"]), "Each row needs 3 labels"
+assert all(all(c in LABELS for c in p.split()) for p in submission["Prediction"]), "Invalid labels"
+print("\nAll sanity checks passed!")
+print(f"Saved: submission.csv ({len(submission)} rows)")
+print("\nPreview:")
+print(submission.head(10).to_string(index=False))
