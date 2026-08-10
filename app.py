@@ -29,7 +29,7 @@ def load_models():
 deberta, sbert = load_models()
 
 # --- User Interface ---
-st.title("🧠 Smart MCQ Solver AI (Hybrid Ensemble)")
+st.title(" Smart MCQ Solver AI (Hybrid Ensemble)")
 st.write("This application uses **DeBERTa-v3** and **Sentence-BERT** to analyze multiple-choice questions, exactly as implemented in our Kaggle pipeline.")
 st.markdown("---")
 
